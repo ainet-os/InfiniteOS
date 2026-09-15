@@ -1,3 +1,5 @@
+import { existsSync } from 'fs'
+
 import { execCommand, execSudo } from '../utils/exec.js'
 
 /**
@@ -23,6 +25,22 @@ const parseNvidiaSmiLine = (line) => {
 /** nvidia-smi 超时时间（毫秒），避免在持久化未开启时卡死导致堆积大量进程 */
 const NVIDIA_SMI_TIMEOUT = 8000
 
+/**
+ * 驱动是否已加载。无 NVIDIA 驱动的机器上执行 nvidia-smi 会让驱动往内核日志刷
+ * "NVRM: No NVIDIA GPU found."，这里先做一次廉价判断避免无谓调用。
+ */
+const hasNvidiaDriver = () => existsSync('/proc/driver/nvidia/version')
+
+/** nvidia-smi 可用时执行命令，驱动缺失则直接跳过，避免触发内核报错 */
+const tryNvidiaSmi = async (command, opts) => {
+  if (!hasNvidiaDriver()) return null
+  let result = await execCommand(command, opts)
+  if (!result.success || !result.stdout) {
+    result = await execSudo(command, opts)
+  }
+  return result
+}
+
 /** 串行锁：同一时刻只允许一个 getComputeResources 执行，避免并发触发多个 nvidia-smi 导致卡住或堆积 */
 let computeResourcesLock = null
 
@@ -32,10 +50,8 @@ let computeResourcesLock = null
 const getNvidiaGPUInfo = async () => {
   const query = 'nvidia-smi --query-gpu=index,name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw,power.limit,driver_version --format=csv,noheader,nounits'
   const opts = { timeout: NVIDIA_SMI_TIMEOUT }
-  let result = await execCommand(query, opts)
-  if (!result.success || !result.stdout) {
-    result = await execSudo(query, opts)
-  }
+  const result = await tryNvidiaSmi(query, opts)
+  if (!result) return []
   if (!result.success || !result.stdout) {
     if (result.timedOut) {
       console.warn('nvidia-smi 超时（可能未开启持久化模式），建议执行: sudo nvidia-smi -pm 1')
@@ -88,8 +104,8 @@ const getCudaVersion = async () => {
     }
 
     // 新旧版本 nvidia-smi 都会在总览输出中包含 "CUDA Version: x.y"
-    let result = await tryCommands('nvidia-smi')
-    if (result.success && result.stdout) {
+    let result = await tryNvidiaSmi('nvidia-smi', opts)
+    if (result?.success && result.stdout) {
       const match = result.stdout.match(/CUDA Version:\s*([0-9]+(?:\.[0-9]+)?)/i)
       if (match?.[1]) {
         return match[1]
