@@ -1,2 +1,2 @@
 /etc/iosm/backend.env
-/etc/nginx/sites-available/iosm.conf
+/etc/nginx/conf.d/iosm.conf
